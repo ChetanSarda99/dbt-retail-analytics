@@ -1,0 +1,81 @@
+version: 2
+
+seeds:
+  - name: customers
+    columns:
+      - name: customer_id
+        tests: [not_null, unique]
+  - name: products
+    columns:
+      - name: product_id
+        tests: [not_null, unique]
+  - name: orders
+    columns:
+      - name: order_id
+        tests: [not_null, unique]
+
+models:
+  - name: stg_customers
+    description: "Cleaned customer dimension"
+    columns:
+      - name: customer_id
+        tests: [not_null, unique]
+      - name: email
+        tests: [not_null]
+      - name: customer_segment
+        tests:
+          - accepted_values:
+              values: ['retail','wholesale','vip']
+
+  - name: stg_products
+    description: "Cleaned product dimension"
+    columns:
+      - name: product_id
+        tests: [not_null, unique]
+      - name: category
+        tests:
+          - accepted_values:
+              values: ['Electronics','Apparel','Home','Books','Sports','Beauty']
+
+  - name: stg_orders
+    description: "Cleaned order fact"
+    columns:
+      - name: order_id
+        tests: [not_null, unique]
+      - name: customer_id
+        tests:
+          - not_null
+          - relationships:
+              to: ref('stg_customers')
+              field: customer_id
+      - name: product_id
+        tests:
+          - not_null
+          - relationships:
+              to: ref('stg_products')
+              field: product_id
+      - name: order_status
+        tests:
+          - accepted_values:
+              values: ['completed','cancelled','returned','pending']
+
+  - name: fct_orders
+    description: "Order fact enriched with product and customer dims"
+    columns:
+      - name: order_id
+        tests: [not_null, unique]
+
+  - name: customer_lifetime_value
+    description: "Per-customer CLV for completed orders"
+    columns:
+      - name: customer_id
+        tests: [not_null, unique]
+
+  - name: monthly_revenue
+    description: "Revenue, units, and margin by month x channel"
+
+  - name: top_products
+    description: "Products ranked by gross revenue"
+    columns:
+      - name: product_id
+        tests: [not_null]
