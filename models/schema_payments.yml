@@ -1,0 +1,232 @@
+version: 2
+
+# Payments reconciliation module. Seeds come from scripts/generate_payments_seeds.py.
+# Money columns load as decimal(12,2): dbt-duckdb would otherwise read them as doubles.
+
+seeds:
+  - name: clinics
+    config:
+      column_types:
+        clinic_id: varchar
+        clinic_name: varchar
+        specialty: varchar
+  - name: payments
+    config:
+      column_types:
+        payment_id: varchar
+        clinic_id: varchar
+        paid_at: timestamp
+        amount: decimal(12,2)
+        fee: decimal(12,2)
+        status: varchar
+        payout_id: varchar
+  - name: refunds
+    config:
+      column_types:
+        refund_id: varchar
+        payment_id: varchar
+        refunded_at: timestamp
+        amount: decimal(12,2)
+        payout_id: varchar
+  - name: payouts
+    config:
+      column_types:
+        payout_id: varchar
+        clinic_id: varchar
+        paid_out_at: date
+        amount: decimal(12,2)
+
+models:
+  - name: stg_clinics
+    description: "Cleaned clinic dimension"
+    columns:
+      - name: clinic_id
+        tests: [not_null, unique]
+      - name: clinic_name
+        tests: [not_null]
+      - name: specialty
+        tests:
+          - accepted_values:
+              arguments:
+                values: ['physiotherapy','chiropractic','massage','counselling']
+
+  - name: stg_payments
+    description: "Cleaned card payments, one row per payment attempt"
+    columns:
+      - name: payment_id
+        tests: [not_null, unique]
+      - name: clinic_id
+        tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stg_clinics')
+                field: clinic_id
+      - name: paid_at
+        tests: [not_null]
+      - name: gross_amount
+        tests: [not_null]
+      - name: fee_amount
+        tests: [not_null]
+      - name: payment_status
+        tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ['succeeded','failed']
+      - name: payout_id
+        description: "Payout that paid this payment out; null while the payment is pending"
+        tests:
+          - relationships:
+              arguments:
+                to: ref('stg_payouts')
+                field: payout_id
+
+  - name: stg_refunds
+    description: "Cleaned refunds; a payment can have more than one partial refund"
+    columns:
+      - name: refund_id
+        tests: [not_null, unique]
+      - name: payment_id
+        tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stg_payments')
+                field: payment_id
+      - name: refunded_at
+        tests: [not_null]
+      - name: refund_amount
+        tests: [not_null]
+      - name: payout_id
+        description: "Payout this refund was deducted from; null until it is deducted"
+        tests:
+          - relationships:
+              arguments:
+                to: ref('stg_payouts')
+                field: payout_id
+
+  - name: stg_payouts
+    description: "Cleaned payouts, one transfer to one clinic"
+    columns:
+      - name: payout_id
+        tests: [not_null, unique]
+      - name: clinic_id
+        tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stg_clinics')
+                field: clinic_id
+      - name: payout_date
+        tests: [not_null]
+      - name: payout_amount
+        tests: [not_null]
+
+  - name: fct_payout_reconciliation
+    description: "One row per payout: expected amount from its payments and refunds, actual amount, and the difference"
+    columns:
+      - name: payout_id
+        tests: [not_null, unique]
+      - name: gross_amount
+        description: "Gross: the full card amount of the succeeded payments in this payout, before fees and refunds."
+      - name: fee_amount
+        description: "Fee: the processing fee charged on those payments; it is not given back when a payment is refunded."
+      - name: refund_amount
+        description: "Refund: money returned to patients that was deducted from this payout."
+      - name: expected_amount
+        description: "What the payout should be: gross minus fees minus refunds."
+        tests: [not_null]
+      - name: actual_amount
+        description: "What was actually paid out to the clinic."
+        tests: [not_null]
+      - name: difference
+        description: "Payout difference: actual minus expected; anything other than 0.00 means the payout does not reconcile."
+        tests: [not_null]
+      - name: is_reconciled
+        description: "True when the difference is exactly 0.00."
+        tests: [not_null]
+
+  - name: fct_daily_clinic_revenue
+    description: "One row per clinic per day with payment or refund activity"
+    tests:
+      - unique:
+          column_name: "clinic_id || '|' || cast(revenue_date as varchar)"
+    columns:
+      - name: revenue_date
+        tests: [not_null]
+      - name: clinic_id
+        tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stg_clinics')
+                field: clinic_id
+      - name: gross_amount
+        description: "Gross: the full card amount of succeeded payments made that day, before fees and refunds."
+      - name: fee_amount
+        description: "Fee: the processing fee charged on those payments; it is not given back when a payment is refunded."
+      - name: refund_amount
+        description: "Refund: money returned to patients that day, counted on the refund date, not the date of the original payment."
+      - name: net_amount
+        description: "Net: gross minus fees minus refunds, which is what the clinic receives in the end."
+      - name: pending_amount
+        description: "Pending: the part of net that is not in any payout yet; normal for the last day or two, and not an error."
+
+unit_tests:
+  - name: payout_counts_a_payment_with_two_refunds_once
+    description: >
+      PM1 has two refunds in the same payout. Joining payments straight to refunds
+      would count PM1 twice and give gross 250.00 and expected 212.50 instead.
+    model: fct_payout_reconciliation
+    given:
+      - input: ref('stg_payouts')
+        format: csv
+        rows: |
+          payout_id,clinic_id,payout_date,payout_amount
+          PO1,CL01,2025-03-05,115.45
+      - input: ref('stg_payments')
+        format: csv
+        rows: |
+          payment_id,clinic_id,paid_at,gross_amount,fee_amount,payment_status,payout_id
+          PM1,CL01,2025-03-03 10:00:00,100.00,2.95,succeeded,PO1
+          PM2,CL01,2025-03-03 11:00:00,50.00,1.60,succeeded,PO1
+      - input: ref('stg_refunds')
+        format: csv
+        rows: |
+          refund_id,payment_id,refunded_at,refund_amount,payout_id
+          RF1,PM1,2025-03-03 15:00:00,10.00,PO1
+          RF2,PM1,2025-03-04 09:00:00,20.00,PO1
+    expect:
+      format: csv
+      rows: |
+        payout_id,payment_count,refund_count,gross_amount,fee_amount,refund_amount,expected_amount,actual_amount,difference,is_reconciled
+        PO1,2,2,150.00,4.55,30.00,115.45,115.45,0.00,true
+
+  - name: daily_revenue_counts_a_payment_with_two_refunds_once
+    description: >
+      PM1 is refunded twice, once on its own day and once the next day, and the
+      second refund is not deducted from a payout yet. PM2 is not paid out yet.
+      PM3 failed and must not count. The refund-only day must still appear.
+    model: fct_daily_clinic_revenue
+    given:
+      - input: ref('stg_clinics')
+        format: csv
+        rows: |
+          clinic_id,clinic_name,specialty
+          CL01,Clinic 01,physiotherapy
+      - input: ref('stg_payments')
+        rows:
+          - {payment_id: PM1, clinic_id: CL01, paid_at: "2025-03-03 10:00:00", gross_amount: 100.00, fee_amount: 2.95, payment_status: succeeded, payout_id: PO1}
+          - {payment_id: PM2, clinic_id: CL01, paid_at: "2025-03-03 11:00:00", gross_amount: 50.00, fee_amount: 1.60, payment_status: succeeded, payout_id: null}
+          - {payment_id: PM3, clinic_id: CL01, paid_at: "2025-03-03 12:00:00", gross_amount: 80.00, fee_amount: 0.00, payment_status: failed, payout_id: null}
+      - input: ref('stg_refunds')
+        rows:
+          - {refund_id: RF1, payment_id: PM1, refunded_at: "2025-03-03 15:00:00", refund_amount: 10.00, payout_id: PO1}
+          - {refund_id: RF2, payment_id: PM1, refunded_at: "2025-03-04 09:00:00", refund_amount: 20.00, payout_id: null}
+    expect:
+      format: csv
+      rows: |
+        revenue_date,clinic_id,payment_count,refund_count,gross_amount,fee_amount,refund_amount,net_amount,pending_amount
+        2025-03-03,CL01,2,1,150.00,4.55,10.00,135.45,48.40
+        2025-03-04,CL01,0,1,0.00,0.00,20.00,-20.00,-20.00

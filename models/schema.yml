@@ -25,7 +25,8 @@ models:
       - name: customer_segment
         tests:
           - accepted_values:
-              values: ['retail','wholesale','vip']
+              arguments:
+                values: ['retail','wholesale','vip']
 
   - name: stg_products
     description: "Cleaned product dimension"
@@ -35,7 +36,8 @@ models:
       - name: category
         tests:
           - accepted_values:
-              values: ['Electronics','Apparel','Home','Books','Sports','Beauty']
+              arguments:
+                values: ['Electronics','Apparel','Home','Books','Sports','Beauty']
 
   - name: stg_orders
     description: "Cleaned order fact"
@@ -46,18 +48,21 @@ models:
         tests:
           - not_null
           - relationships:
-              to: ref('stg_customers')
-              field: customer_id
+              arguments:
+                to: ref('stg_customers')
+                field: customer_id
       - name: product_id
         tests:
           - not_null
           - relationships:
-              to: ref('stg_products')
-              field: product_id
+              arguments:
+                to: ref('stg_products')
+                field: product_id
       - name: order_status
         tests:
           - accepted_values:
-              values: ['completed','cancelled','returned','pending']
+              arguments:
+                values: ['completed','cancelled','returned','pending']
 
   - name: fct_orders
     description: "Order fact enriched with product and customer dims"

@@ -83,11 +83,11 @@ Four marts, each with an explicit grain and an explicit consumer.
 
 **`top_products`** — products ranked by gross revenue with a `rank()` window function. I used `rank()` (not `dense_rank` or `row_number`) because ties should share a rank, and there's no reason to arbitrarily break ties on a revenue leaderboard.
 
-## Tests — why there are 24 of them
+## Tests — why there are 27 of them
 
-**22 generic tests** in `models/schema.yml`: `not_null` and `unique` on all primary keys, `relationships` on every foreign key (so `fct_orders.customer_id` must exist in `stg_customers.customer_id`), `accepted_values` on enumerated columns like `order_status`.
+**25 generic tests** in `models/schema.yml`: `not_null` and `unique` on all primary keys, `relationships` on every foreign key (so `fct_orders.customer_id` must exist in `stg_customers.customer_id`), `accepted_values` on enumerated columns like `order_status`.
 
-That's a lot of tests for a toy project. I put them there on purpose. Tests are the thing teams skip when they're in a hurry, and then six months later production breaks because a source column started emitting nulls. Putting 22 tests in a 150-row project is the habit-building exercise — they cost nothing to run and they're a hard guard against the entire class of "the source changed and nobody noticed" bugs.
+That's a lot of tests for a toy project. I put them there on purpose. Tests are the thing teams skip when they're in a hurry, and then six months later production breaks because a source column started emitting nulls. Putting 25 tests in a 150-row project is the habit-building exercise — they cost nothing to run and they're a hard guard against the entire class of "the source changed and nobody noticed" bugs.
 
 **2 singular tests** in `tests/`:
 
@@ -104,6 +104,23 @@ where order_status = 'completed'
 ```
 
 `assert_clv_matches_fct_orders.sql` — the sum of `lifetime_revenue` across all customers in the CLV mart must equal the sum of `gross_revenue` across completed orders in `fct_orders`. This is a reconciliation test. If aggregation breaks (GROUP BY drops a column, filter changes, someone accidentally aggregates twice), the two totals drift and the test catches it. In real life this kind of test is worth a hundred generic tests — it's the guard against silent correctness bugs.
+
+## Payments reconciliation module
+
+I added this module to answer one question about card payments: does every payout match the payments and refunds behind it? It has synthetic data for 12 clinics over six weeks, written by `scripts/generate_payments_seeds.py` with a fixed random seed. Every amount is `decimal(12,2)`, never a float.
+
+```
+patient pays a clinic by card      -> payments (amount, fee)
+some payments are refunded         -> refunds (some have two)
+every second business day          -> payouts (amount - fee - refunds, per clinic)
+not paid out yet                   -> pending (normal, not an error)
+```
+
+`fct_payout_reconciliation` has one row per payout: expected, actual and the difference. `fct_daily_clinic_revenue` has gross, fees, refunds, net and pending per clinic per day. Both sum payments and refunds before joining, or a payment with two refunds gets counted twice.
+
+I planted three problems: payout PO079 is 2.00 too high; refund RF013 is recorded against PO072 but was taken from PO060; payment PM0124 is recorded in PO036 but left out of its amount. The refund breaks two payouts. One test says the unreconciled payouts must be exactly those four, with those differences, so it fails if the model misses one or flags a clean payout. Another checks that gross minus fees minus refunds equals paid out plus pending, to the cent. Two unit tests check that a payment with two refunds is counted once.
+
+It runs with the same `dbt seed && dbt build`. Limits: synthetic data, one currency, and no chargebacks or partial captures.
 
 ## dbt concepts demonstrated
 
@@ -133,27 +150,29 @@ dbt docs generate && dbt docs serve   # browse the lineage
 Requires Python 3.10+ (I built this on 3.12). Everything lands in `dev.duckdb` at the repo root. Inspect it:
 
 ```bash
-duckdb dev.duckdb "select * from main_marts.customer_lifetime_value limit 10"
+duckdb dev.duckdb "select * from main.customer_lifetime_value limit 10"
 ```
 
-`dbt build` runs seeds → models → tests in dependency order. On a successful run you'll see 3 seeds loaded, 3 staging views built, 4 marts built, 22 generic tests pass, 2 singular tests pass.
+`dbt build` runs seeds → models → tests in dependency order. On a successful run you'll see 7 seeds loaded, 7 staging views built, 6 marts built, 62 generic tests, 6 singular tests and 2 unit tests pass (`PASS=90`). The payments module accounts for 4 seeds, 4 views, 2 marts and 43 of the tests.
 
 ## Project layout
 
 ```
 dbt_project.yml          Project config + materialization defaults
 profiles.yml             DuckDB connection (points at ./dev.duckdb)
-seeds/                   Synthetic CSVs
-models/staging/          stg_customers, stg_products, stg_orders (views)
-models/marts/            fct_orders + 3 analytical marts (tables)
+seeds/                   Synthetic CSVs (payments/ holds the payments module)
+models/staging/          stg_customers, stg_products, stg_orders (views); payments/ has 4 more
+models/marts/            fct_orders + 3 analytical marts (tables); payments/ has 2 more
 models/schema.yml        Column tests + descriptions
-tests/                   2 singular SQL tests
+models/schema_payments.yml  Payments tests, metric definitions, unit tests
+tests/                   2 singular SQL tests; payments/ has 4 more
+scripts/                 generate_payments_seeds.py (rebuilds the payments seeds)
 ```
 
 ## What I learned
 
 - **dbt's power is less about SQL and more about the dependency graph.** It's a build system for data. Once you internalize that, every design question ("should this be a macro? a model? a test?") has an obvious answer driven by the DAG.
-- **Tests are the thing teams skip and then regret.** I put 24 in a toy project on purpose. The habit is worth more than the coverage.
+- **Tests are the thing teams skip and then regret.** I put 27 in a toy project on purpose. The habit is worth more than the coverage.
 - **DuckDB + dbt is a stupid-simple local dev setup for learning.** No cloud, no JVM, no container, no auth, no cost. It's my new default dbt scratchpad.
 - **Materialization decisions are cheap to reverse.** Start with `view`, promote to `table` when it's slow. Don't over-engineer the materialization strategy before you have a performance problem.
 - **The staging / marts split isn't religion, it's engineering.** Staging normalizes the source; marts encode business intent. Keep them separate and refactors stay local — a source column rename touches one staging file, not forty dashboards.
