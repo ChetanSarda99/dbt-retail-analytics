@@ -107,7 +107,7 @@ where order_status = 'completed'
 
 ## Payments reconciliation module
 
-I added this module to answer one question about card payments: does every payout match the payments and refunds behind it? It has synthetic data for 12 clinics over six weeks, written by `scripts/generate_payments_seeds.py` with a fixed random seed. Every amount is `decimal(12,2)`, never a float.
+I added this module to answer one question about card payments: does every payout match the payments and refunds behind it? It has synthetic data for 12 clinics over six weeks, written by `scripts/generate_payments_seeds.py` with a fixed seed. Every amount is a two-place decimal, never a float.
 
 ```
 patient pays a clinic by card      -> payments (amount, fee)
@@ -116,11 +116,11 @@ every second business day          -> payouts (amount - fee - refunds, per clini
 not paid out yet                   -> pending (normal, not an error)
 ```
 
-`fct_payout_reconciliation` has one row per payout: expected, actual and the difference. `fct_daily_clinic_revenue` has gross, fees, refunds, net and pending per clinic per day. Both sum payments and refunds before joining, or a payment with two refunds gets counted twice.
+`fct_payout_reconciliation` has one row per payout: expected, actual and difference. `fct_daily_clinic_revenue` has gross, fees, refunds, net and pending per clinic per day. Both sum payments and refunds before joining, or a payment with two refunds gets counted twice.
 
-I planted three problems: payout PO079 is 2.00 too high; refund RF013 is recorded against PO072 but was taken from PO060; payment PM0124 is recorded in PO036 but left out of its amount. The refund breaks two payouts. One test says the unreconciled payouts must be exactly those four, with those differences, so it fails if the model misses one or flags a clean payout. Another checks that gross minus fees minus refunds equals paid out plus pending, to the cent. Two unit tests check that a payment with two refunds is counted once.
+I planted three problems: payout PO079 is 2.00 too high; refund RF013 is recorded against PO072 but was taken from PO060; payment PM0124 is recorded in PO036 but left out of its amount. The refund breaks two payouts. One test says the unreconciled payouts must be exactly those four, with those differences, so it fails if the model misses one or flags a clean payout. Another checks that gross minus fees minus refunds equals expected payouts plus pending, to the cent; actual payouts miss by exactly the flagged differences. Two unit tests check that a payment with two refunds is counted once.
 
-It runs with the same `dbt seed && dbt build`. Limits: synthetic data, one currency, and no chargebacks or partial captures.
+Run it with `dbt seed && dbt build`. Limits: synthetic data, one currency, no chargebacks or partial captures.
 
 ## dbt concepts demonstrated
 
