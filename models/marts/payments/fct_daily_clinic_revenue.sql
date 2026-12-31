@@ -1,6 +1,6 @@
 {{ config(materialized='table') }}
 
--- Grain: one row per clinic per day with any payment or refund activity.
+-- Grain: one row per clinic per day with a successful payment or a refund.
 -- Payments count on the day they were paid, refunds on the day they were made.
 -- Same rule as fct_payout_reconciliation: payments and refunds are summed to one
 -- row per clinic-day separately, then joined, so a payment with two refunds is

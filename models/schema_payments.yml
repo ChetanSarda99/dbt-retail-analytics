@@ -148,7 +148,7 @@ models:
         tests: [not_null]
 
   - name: fct_daily_clinic_revenue
-    description: "One row per clinic per day with payment or refund activity"
+    description: "One row per clinic per day with a successful payment or a refund"
     tests:
       - unique:
           column_name: "clinic_id || '|' || cast(revenue_date as varchar)"

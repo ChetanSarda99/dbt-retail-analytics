@@ -33,5 +33,6 @@ select
 from staged s
 cross join payouts p
 cross join daily d
-where s.net_revenue <> p.paid_out + d.pending
+where d.net_revenue is null
+   or s.net_revenue <> p.paid_out + d.pending
    or s.net_revenue <> d.net_revenue
